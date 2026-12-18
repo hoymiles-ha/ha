@@ -54,8 +54,8 @@ Three languages are supported: **English**, **Simplified Chinese** and **German*
 
 > The switch lives in the toolbar, which belongs to Home Assistant rather than to a
 > card. It is injected by `hoymiles-lang.js`, one of the files this integration
-> registers at startup; on pages outside a Lovelace dashboard there is no toolbar
-> of that shape and no switch either.
+> registers at startup, and is only shown on Lovelace views that contain a Hoymiles
+> card; on other views or pages outside a Lovelace dashboard the switch is hidden.
 
 > Strings that have no German wording yet fall back to English instead of showing
 > a blank, so a partial translation is never worse than none.
