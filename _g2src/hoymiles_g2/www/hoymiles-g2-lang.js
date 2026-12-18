@@ -27,6 +27,8 @@
   const FOREIGN_SELECT_CLASS = "hm-lang-switch";
   const STYLE_ID = "hm-g2-lang-switch-style";
   const LANG_EVENT = "hoymiles-language";
+  const CARD_TYPE_PREFIX = "custom:hoymiles-";
+  const CARD_TAG_PREFIX = "hoymiles-";
 
   /** The i18n module, or `null` while it has not been evaluated yet. */
   function i18n() {
@@ -115,6 +117,85 @@
     shadow.append(style);
   }
 
+  /** Return true if a Lovelace view or card config tree contains a Hoymiles card. */
+  function configHasHoymilesCard(node, seen) {
+    if (!node || typeof node !== "object") return false;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      return node.some((item) => configHasHoymilesCard(item, seen));
+    }
+    if (
+      typeof node.type === "string"
+      && node.type.toLowerCase().startsWith(CARD_TYPE_PREFIX)
+    ) {
+      return true;
+    }
+    for (const value of Object.values(node)) {
+      if (value && typeof value === "object" && configHasHoymilesCard(value, seen)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Fallback DOM scan for strategy/dynamic views whose cards are not in raw config. */
+  function domHasHoymilesCard(root) {
+    if (!root) return false;
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (
+        typeof node.localName === "string"
+        && node.localName.startsWith(CARD_TAG_PREFIX)
+      ) {
+        return true;
+      }
+      if (node.shadowRoot) stack.push(node.shadowRoot);
+      if (node.children) {
+        for (let i = 0; i < node.children.length; i += 1) {
+          stack.push(node.children[i]);
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Resolve the active Lovelace view config from `hui-root`, or `null` if unknown. */
+  function activeViewConfig(hui, viewEl) {
+    if (viewEl && viewEl.config && typeof viewEl.config === "object") {
+      return viewEl.config;
+    }
+    const views = hui && hui.lovelace && hui.lovelace.config && hui.lovelace.config.views;
+    if (!Array.isArray(views) || !views.length) return null;
+    const rawPath = (hui.route && hui.route.path) || "";
+    const slug = rawPath.replace(/^\/+/, "").split("/")[0];
+    if (!slug) return views[0];
+    const byPath = views.find((v) => v && String(v.path) === slug);
+    if (byPath) return byPath;
+    if (/^\d+$/.test(slug)) {
+      const idx = Number(slug);
+      if (idx >= 0 && idx < views.length) return views[idx];
+    }
+    return null;
+  }
+
+  /**
+   * Check whether the currently displayed Lovelace view uses any Hoymiles card.
+   * Returns `null` while the view has not mounted yet so `retry()` keeps waiting.
+   */
+  function viewUsesHoymiles(hui, shadow) {
+    const container = shadow.querySelector("#view");
+    const viewEl = shadow.querySelector("hui-view")
+      || (container && container.firstElementChild);
+    const cfg = activeViewConfig(hui, viewEl);
+    if (!viewEl && !cfg) return null;
+    if (cfg && configHasHoymilesCard(cfg, new WeakSet())) return true;
+    if (domHasHoymilesCard(viewEl || container)) return true;
+    return false;
+  }
+
   /** The row of toolbar buttons, or `null` while no Lovelace view is showing. */
   function findActionItems() {
     const app = document.querySelector("home-assistant");
@@ -125,16 +206,25 @@
     const shadow = hui && hui.shadowRoot;
     if (!shadow) return null;
     const items = shadow.querySelector(".header .toolbar .action-items");
-    return items ? { shadow, items, hass: app.hass } : null;
+    return items ? { hui, shadow, items, hass: app.hass } : null;
   }
 
-  /** Put the switch in the toolbar. Idempotent: safe to call as often as we like. */
+  /** Sync the toolbar switch with the active view. Idempotent: safe to call often. */
   function place() {
     const found = findActionItems();
     if (!found || !found.hass) return false;
-    ensureStyle(found.shadow);
+    hookViewRoot(found.shadow);
 
     const own = found.items.querySelector(`.${SELECT_CLASS}`);
+    const needed = viewUsesHoymiles(found.hui, found.shadow);
+    if (needed === null) return false;
+    if (!needed) {
+      if (own) own.remove();
+      return true;
+    }
+
+    ensureStyle(found.shadow);
+
     const foreign = found.items.querySelector(`.${FOREIGN_SELECT_CLASS}`);
 
     /* The storage package's own language control takes precedence, because it
@@ -179,6 +269,16 @@
     new MutationObserver(schedule).observe(root, { childList: true, subtree: true });
   }
 
+  function hookViewRoot(huiShadow) {
+    if (!huiShadow) return;
+    const container = huiShadow.querySelector("#view");
+    const viewEl = huiShadow.querySelector("hui-view")
+      || (container && container.firstElementChild);
+    hook(viewEl && viewEl.shadowRoot);
+    const layoutEl = viewEl && viewEl.shadowRoot && viewEl.shadowRoot.firstElementChild;
+    hook(layoutEl && layoutEl.shadowRoot);
+  }
+
   function hookKnownRoots() {
     const app = document.querySelector("home-assistant");
     hook(app && app.shadowRoot);
@@ -189,6 +289,7 @@
     hook(panel && panel.shadowRoot);
     const hui = panel && panel.shadowRoot && panel.shadowRoot.querySelector("hui-root");
     hook(hui && hui.shadowRoot);
+    hookViewRoot(hui && hui.shadowRoot);
   }
 
   /**
